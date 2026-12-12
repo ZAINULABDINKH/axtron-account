@@ -1,0 +1,100 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Axtron Scanner - PC</title>
+  <style>
+    body{font-family:Segoe UI,Arial,sans-serif;margin:0;display:flex;height:100vh;color:#222}
+    .col{flex:1;padding:12px;overflow:auto;border-right:1px solid #e0e0e0}
+    img.live{max-width:100%;border:2px solid #0a6cbf;background:#111;min-height:180px}
+    button{font-size:14px;padding:8px 16px;background:#0a6cbf;color:#fff;border:0;border-radius:4px;
+           cursor:pointer;font-weight:600}
+    pre{white-space:pre-wrap;background:#f7f7f7;padding:8px;border:1px solid #e2e2e2;font-size:12px}
+    .warn{color:#b71c1c}.ok{color:#1b5e20}
+  </style>
+</head>
+<body>
+  <div class="col">
+    <h3>Live Phone Camera</h3>
+    <img class="live" id="live" src="/api/stream.mjpg" alt="Live phone stream">
+    <p>Position the bill page, then press <b>Enter</b> (or click) to capture.</p>
+    <button id="go" type="button">Capture (Enter)</button>
+    <button id="accurate" type="button" style="background:#444">Re-read Clearer</button>
+    <span id="st"></span>
+    <p><span id="phoneHint"></span></p>
+  </div>
+  <div class="col">
+    <h3>Last Extracted Bill</h3>
+    <div id="res">Nothing yet.</div>
+  </div>
+<script>
+const st = document.getElementById('st');
+const resEl = document.getElementById('res');
+async function trigger() {
+  st.textContent = ' Capturing...';
+  await fetch('/api/trigger', { method: 'POST', headers: { 'X-Requested-With': 'AxtronExtension' } });
+}
+document.getElementById('go').onclick = trigger;
+document.getElementById('accurate').onclick = async () => {
+  st.textContent = ' Re-reading with higher-accuracy model...';
+  await fetch('/api/reextract', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'AxtronExtension' },
+    body: JSON.stringify({ accuracy: 'accurate' }),
+  });
+};
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); trigger(); }
+});
+function renderLatest(d) {
+  if (!d || !d.seq) return;
+  st.textContent = ' Done';
+  resEl.replaceChildren();
+  if (d.error) {
+    const p = document.createElement('p');
+    p.className = 'warn';
+    p.textContent = `Error: ${d.error}`;
+    resEl.appendChild(p);
+    return;
+  }
+  const ul = document.createElement('ul');
+  const warnings = Array.isArray(d.warnings) ? d.warnings : [];
+  if (warnings.length === 0) {
+    const li = document.createElement('li');
+    li.className = 'ok';
+    li.textContent = 'Arithmetic OK';
+    ul.appendChild(li);
+  } else {
+    for (const msg of warnings) {
+      const li = document.createElement('li');
+      li.className = 'warn';
+      li.textContent = String(msg);
+      ul.appendChild(li);
+    }
+  }
+  const img = document.createElement('img');
+  img.style.maxWidth = '100%';
+  img.src = `/api/capture.jpg?${Number(d.seq)}`;
+  const pre = document.createElement('pre');
+  pre.textContent = JSON.stringify(d.bill, null, 2);
+  resEl.append(ul, img, pre);
+}
+function connectEvents() {
+  const ws = new WebSocket(`ws://${location.host}/ws/events`);
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'hello' && msg.latest) renderLatest(msg.latest);
+      else if (msg.type === 'stage') st.textContent = ` ${msg.stage}...`;
+      else if (msg.type === 'latest') renderLatest(msg.data);
+    } catch (_) {}
+  };
+  ws.onclose = () => setTimeout(connectEvents, 1500);
+}
+connectEvents();
+fetch('/api/info').then((r) => r.json()).then((i) => {
+  document.getElementById('phoneHint').textContent = 'Phone URL: ' + (i.phone_hint || '');
+});
+</script>
+</body>
+</html>

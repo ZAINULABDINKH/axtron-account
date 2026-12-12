@@ -1,0 +1,210 @@
+<!doctype html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <title>Axtron Phone Camera</title>
+  <style>
+    *{box-sizing:border-box;font-family:Segoe UI,Arial,sans-serif}
+    body{margin:0;background:#0b0b0b;color:#eee;height:100vh;display:flex;flex-direction:column}
+    .stage{position:relative;flex:1;overflow:hidden;display:flex;align-items:center;justify-content:center}
+    video{width:100%;height:100%;object-fit:contain;transition:transform .2s}
+    .guide{position:absolute;inset:6% 5%;border:1.5px dashed rgba(255,255,255,.35);
+           pointer-events:none;border-radius:6px}
+    .bar{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:8px 10px;
+         background:#161616;border-top:1px solid #2b2b2b;font-size:13px}
+    .btns{display:flex;gap:6px}
+    button{background:#0a6cbf;color:#fff;border:0;border-radius:4px;padding:8px 12px;
+           font-size:13px;font-weight:600;cursor:pointer}
+    button.sec{background:#2c2c2c}
+    #s{color:#b7d7f5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  </style>
+</head>
+<body>
+  <div class="stage">
+    <video id="v" autoplay playsinline muted></video>
+    <div class="guide"></div>
+  </div>
+  <div class="bar">
+    <div id="s">Starting camera...</div>
+    <div class="btns">
+      <button class="sec" id="rotBtn" type="button">Rotate</button>
+      <button id="snapBtn" type="button">Snap</button>
+    </div>
+  </div>
+<script>
+const token = new URLSearchParams(location.search).get('token') || '';
+if (token && history.replaceState) {
+  try { history.replaceState(null, '', '/m'); } catch (_) {}
+}
+const authHeaders = () => (token ? { 'X-Axtron-Token': token } : {});
+const v = document.getElementById('v');
+const s = document.getElementById('s');
+const snapBtn = document.getElementById('snapBtn');
+const rotBtn = document.getElementById('rotBtn');
+
+let track = null;
+let imageCapture = null;
+let capturing = false;
+let ws = null;
+let wsReady = false;
+let inFlight = 0;
+let lastAckReset = 0;
+let rotDeg = 0;
+
+rotBtn.onclick = () => {
+  rotDeg = (rotDeg + 90) % 360;
+  v.style.transform = rotDeg ? `rotate(${rotDeg}deg)` : '';
+};
+
+function makeCanvasFromBitmap(src, maxSide, quality) {
+  const sw = src.videoWidth || src.width || 1280;
+  const sh = src.videoHeight || src.height || 720;
+  const scale = Math.min(1, maxSide / Math.max(sw, sh));
+  const dw = Math.max(1, Math.round(sw * scale));
+  const dh = Math.max(1, Math.round(sh * scale));
+  const c = document.createElement('canvas');
+  if (rotDeg === 90 || rotDeg === 270) {
+    c.width = dh;
+    c.height = dw;
+  } else {
+    c.width = dw;
+    c.height = dh;
+  }
+  const ctx = c.getContext('2d');
+  if (rotDeg) {
+    ctx.translate(c.width / 2, c.height / 2);
+    ctx.rotate((rotDeg * Math.PI) / 180);
+    ctx.drawImage(src, -dw / 2, -dh / 2, dw, dh);
+  } else {
+    ctx.drawImage(src, 0, 0, dw, dh);
+  }
+  return new Promise((res) => c.toBlob(res, 'image/jpeg', quality));
+}
+
+async function captureHighRes(mode = 'single') {
+  if (capturing || !v.videoWidth) return;
+  capturing = true;
+  snapBtn.disabled = true;
+  s.textContent = mode === 'append' ? 'Capturing Page 2...' : 'Capturing sharp photo...';
+  try {
+    let blob = null;
+    if (imageCapture && typeof imageCapture.takePhoto === 'function') {
+      try {
+        const raw = await imageCapture.takePhoto();
+        const bmp = await createImageBitmap(raw);
+        blob = await makeCanvasFromBitmap(bmp, 2200, 0.90);
+        bmp.close?.();
+      } catch (_) {
+        blob = null;
+      }
+    }
+    if (!blob) {
+      blob = await makeCanvasFromBitmap(v, 2200, 0.90);
+    }
+    const res = await fetch(`/api/capture?mode=${encodeURIComponent(mode)}`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: blob,
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    navigator.vibrate?.(35);
+    s.textContent = 'Sent to PC — stream ready';
+  } catch (err) {
+    s.textContent = 'Upload failed: ' + err.message;
+  } finally {
+    capturing = false;
+    snapBtn.disabled = false;
+    inFlight = 0;
+  }
+}
+
+snapBtn.onclick = () => captureHighRes('single');
+
+function startWebSocket() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+  try {
+    ws = new WebSocket(`${proto}//${location.host}/ws/camera${qs}`);
+    ws.binaryType = 'arraybuffer';
+  } catch (_) {
+    return;
+  }
+  ws.onopen = () => {
+    wsReady = true;
+    inFlight = 0;
+    s.textContent = 'Live stream active (WSS)';
+  };
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.ack !== undefined && inFlight > 0) inFlight -= 1;
+      if (msg.cmd === 'capture') captureHighRes(msg.mode || 'single');
+    } catch (_) {}
+  };
+  ws.onclose = () => {
+    wsReady = false;
+    inFlight = 0;
+    s.textContent = 'Reconnecting stream...';
+    setTimeout(startWebSocket, 1200);
+  };
+  ws.onerror = () => {
+    try { ws.close(); } catch (_) {}
+  };
+}
+
+async function frameLoop() {
+  const start = performance.now();
+  if (!capturing && v.videoWidth) {
+    if (wsReady && ws && ws.readyState === WebSocket.OPEN) {
+      const now = performance.now();
+      if (inFlight >= 2 && now - lastAckReset > 1200) {
+        inFlight = 0;
+      }
+      if (inFlight < 2 && ws.bufferedAmount < 65536) {
+        const blob = await makeCanvasFromBitmap(v, 480, 0.42);
+        if (blob && ws.readyState === WebSocket.OPEN) {
+          inFlight += 1;
+          lastAckReset = performance.now();
+          ws.send(await blob.arrayBuffer());
+        }
+      }
+    } else if (!wsReady) {
+      try {
+        const blob = await makeCanvasFromBitmap(v, 480, 0.42);
+        if (blob) {
+          const fr = await fetch('/api/frame', { method: 'POST', headers: authHeaders(), body: blob });
+          if (!fr.ok) throw new Error('HTTP ' + fr.status);
+        }
+        const pr = await fetch('/api/poll', { headers: authHeaders() });
+        if (!pr.ok) throw new Error('HTTP ' + pr.status);
+        const r = await pr.json();
+        if (r.capture) await captureHighRes(r.mode || 'single');
+      } catch (_) {
+        s.textContent = 'PC not reachable';
+      }
+    }
+  }
+  const wait = Math.max(15, 45 - (performance.now() - start));
+  setTimeout(frameLoop, wsReady ? wait : 250);
+}
+
+(async () => {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
+    });
+    v.srcObject = stream;
+    track = stream.getVideoTracks()[0] || null;
+    if (track && typeof ImageCapture === 'function') {
+      try { imageCapture = new ImageCapture(track); } catch (_) {}
+    }
+    s.textContent = 'Camera ready. Connecting...';
+    startWebSocket();
+    frameLoop();
+  } catch (e) {
+    s.textContent = 'Camera blocked: ' + e.message;
+  }
+})();
+</script>
+</body>
+</html>

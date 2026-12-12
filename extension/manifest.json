@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Axtron Bill Scanner",
+  "version": "0.3.1",
+  "description": "Live phone-camera stream on every tab, Alt+Enter to scan bills, inline review & form filler for Axtron.",
+  "permissions": ["storage"],
+  "host_permissions": ["http://127.0.0.1:47616/*"],
+  "background": { "service_worker": "background.js" },
+  "web_accessible_resources": [
+    {
+      "resources": ["panel.html"],
+      "matches": ["http://*/*", "https://*/*"],
+      "use_dynamic_url": true
+    }
+  ],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["overlay.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://awt.solexp4.com/sales_invoice.php*"],
+      "js": ["filler_logic.js", "filler.js"],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    }
+  ]
+}

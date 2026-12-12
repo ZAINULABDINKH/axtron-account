@@ -1,0 +1,30 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+.scanner/
+
+# Saved portal sessions, cookies & captured network logs
+.auth/
+captures/
+*.har
+*cookies.json
+*storage_state.json
+capture_*.json
+http_*.json
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
